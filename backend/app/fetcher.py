@@ -9,7 +9,7 @@ import httpx
 from fastapi import HTTPException
 
 from .config import CONNECT_TIMEOUT, GLOBAL_MAX_CONCURRENT_FETCHES, MAX_REDIRECTS, READ_TIMEOUT, USER_AGENT
-from .security import normalize_public_url, resolve_and_validate_host
+from .security import normalize_public_url, resolve_and_validate_host, to_ascii_hostname
 
 
 @dataclass
@@ -99,10 +99,13 @@ async def safe_fetch(
             # though we connect by IP. The "sni_hostname" extension keeps TLS
             # SNI (and certificate hostname verification) pinned to the real
             # hostname instead of the IP literal, for HTTPS targets.
-            per_request_headers = {"Host": original_host}
+            # Non-ASCII (IDN, e.g. Cyrillic) hosts go on the wire as their
+            # IDNA A-label: header values must be ASCII, and SNI expects it.
+            ascii_host = to_ascii_hostname(original_host)
+            per_request_headers = {"Host": ascii_host}
             extensions: dict[str, object] = {}
             if parts.scheme == "https":
-                extensions["sni_hostname"] = original_host
+                extensions["sni_hostname"] = ascii_host
 
             # Outcome of trying this hop's validated addresses.
             fetch_result: FetchResult | None = None

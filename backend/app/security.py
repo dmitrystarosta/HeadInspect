@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import logging
+import re
 import socket
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
@@ -26,12 +27,49 @@ BLOCKED_IPS = {
 }
 
 
+# RFC 3986 scheme followed by ":".
+_SCHEME_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.\-]*):")
+# "example.ru:443" / "example.ru:443/path" - a bare host with a port, not a scheme.
+_HOST_PORT_RE = re.compile(r"^[^:/?#]+:\d+(?:[/?#]|$)")
+
+
+def _looks_like_host_port(raw_url: str) -> bool:
+    return "://" not in raw_url and bool(_HOST_PORT_RE.match(raw_url))
+
+
+def to_ascii_hostname(hostname: str) -> str:
+    """Return the ASCII (IDNA A-label / punycode) form of a hostname, for the
+    Host header, TLS SNI and DNS lookups. ASCII hostnames are returned as-is.
+    A hostname that cannot be IDNA-encoded is a clean HTTP 400, not a crash."""
+    if hostname.isascii():
+        return hostname
+    try:
+        import idna  # dependency of httpx; UTS #46 / IDNA 2008
+
+        return idna.encode(hostname, uts46=True).decode("ascii")
+    except Exception:
+        pass
+    try:
+        return hostname.encode("idna").decode("ascii")
+    except (UnicodeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid hostname") from exc
+
+
 def normalize_public_url(raw_url: str) -> str:
     raw_url = raw_url.strip()
     if not raw_url:
         raise HTTPException(status_code=400, detail="URL is required")
 
-    if "://" not in raw_url:
+    # Detect an explicit scheme BEFORE adding a default one: "https://" is
+    # prepended only to a bare host ("example.ru/path"), never to a URL that
+    # already has a different scheme ("data:image/gif;base64,...",
+    # "javascript:...", "mailto:..."), which used to become a bogus
+    # "https://data:image/..." and crash later on .port.
+    scheme_match = _SCHEME_RE.match(raw_url)
+    if scheme_match and not _looks_like_host_port(raw_url):
+        if scheme_match.group(1).lower() not in {"http", "https"}:
+            raise HTTPException(status_code=400, detail="Only HTTP and HTTPS are allowed")
+    elif "://" not in raw_url:
         raw_url = "https://" + raw_url
 
     try:
@@ -52,7 +90,10 @@ def normalize_public_url(raw_url: str) -> str:
     if hostname in BLOCKED_HOSTNAMES or hostname.endswith(".localhost"):
         raise HTTPException(status_code=400, detail="Local addresses are not allowed")
 
-    port = parts.port
+    try:
+        port = parts.port
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid URL") from exc
     if port is not None and port not in {80, 443}:
         raise HTTPException(status_code=400, detail="Only ports 80 and 443 are allowed")
 
@@ -94,7 +135,7 @@ async def resolve_and_validate_host(url: str) -> list[str]:
     try:
         infos = await asyncio.wait_for(
             loop.getaddrinfo(
-                hostname,
+                to_ascii_hostname(hostname),
                 parts.port or (443 if parts.scheme == "https" else 80),
                 type=socket.SOCK_STREAM,
             ),
