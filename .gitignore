@@ -14,3 +14,11 @@ Thumbs.db
 
 # Local Python virtual environment
 backend/.venv/
+.venv/
+.pytest_cache/
+
+# Frontend tooling (if ever added)
+node_modules/
+
+# Local-only operational context (contains infrastructure details)
+CLAUDE.local.md
