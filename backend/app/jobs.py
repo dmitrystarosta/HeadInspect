@@ -118,12 +118,12 @@ BLOCK_DETECT_STATUS_CODES = ACCESS_BLOCKED_STATUS_CODES
 #   short), and recording it at creation, in the same place and using the
 #   same `now` as RATE_LIMIT_AUDITS's per-IP bookkeeping, needs no
 #   additional coordination with the background `_run` task.
-# - **Applies regardless of outcome.** A job that ends up `failed` or
-#   `completed_partial` still made real requests against the site before
-#   that happened (DNS + entry fetch, and often much more) - the cooldown
-#   is not lifted or shortened for those, only for one reason: it was
-#   never armed in the first place, because the URL failed even basic
-#   normalization (see _cooldown_site_key) and so never reached the site.
+# - **Kept after `completed` / `completed_partial`** - a real crawl took
+#   place. **Lifted after `failed`**: a failed audit gave the user nothing,
+#   and keeping the lock only turned every retry into a 429 (see
+#   JobManager._release_cooldown_if_failed). Frequent retries are still
+#   bounded by the per-IP RATE_LIMIT_AUDITS limit. A URL that fails even
+#   basic normalization (see _cooldown_site_key) never arms it at all.
 
 
 @dataclass
@@ -156,6 +156,10 @@ class Job:
     partial_reason: str | None = None
     results: list[PageResult] = field(default_factory=list)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+    # Domain-cooldown stamp armed by JobManager.create() for this job (None if
+    # the URL did not normalize) - lets a `failed` job lift exactly its own.
+    cooldown_key: str | None = None
+    cooldown_started: float | None = None
 
 
 class JobManager:
@@ -182,6 +186,16 @@ class JobManager:
         except HTTPException:
             return None
         return urlsplit(normalized).hostname
+
+    async def _release_cooldown_if_failed(self, job: Job) -> None:
+        """Lift the domain cooldown armed by create() when the job ended
+        `failed`. Only the stamp this very job set is removed (a newer one,
+        e.g. after the cooldown expired and another audit started, is kept)."""
+        if job.status != "failed" or job.cooldown_key is None:
+            return
+        async with self._create_lock:
+            if self._domain_cooldowns.get(job.cooldown_key) == job.cooldown_started:
+                self._domain_cooldowns.pop(job.cooldown_key, None)
 
     async def create(self, requested_url: str, *, client_ip: str, source: str | None = None) -> Job:
         await self.cleanup()
@@ -289,6 +303,8 @@ class JobManager:
             if site_key is not None:
                 self._domain_cooldowns[site_key] = now
             job = Job(
+                cooldown_key=site_key,
+                cooldown_started=now if site_key is not None else None,
                 job_id=uuid.uuid4().hex,
                 requested_url=requested_url,
                 client_ip=client_ip,
@@ -653,6 +669,7 @@ class JobManager:
                     job.error = "Audit failed"
                     job.completed_at = utcnow()
             finally:
+                await self._release_cooldown_if_failed(job)
                 # Final status for the daily report (no-op unless stats enabled).
                 await asyncio.to_thread(stats.record_status, job.job_id, job.status, job.started_at)
 
