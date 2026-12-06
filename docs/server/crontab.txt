@@ -1,0 +1,5 @@
+# crontab of the service user on the HeadInspect VPS (crontab -l), daily report only.
+# Server time zone is Europe/Moscow (timedatectl), so "5 0" = 00:05 MSK.
+# If the server is in UTC, use "5 21 * * *" instead (ISC cron ignores CRON_TZ).
+# Replace /home/<user> with the service user's home directory.
+5 0 * * * cd /home/<user>/headinspect/backend && /usr/bin/docker compose exec -T api python -m app.daily_report >> /home/<user>/headinspect-report.log 2>&1

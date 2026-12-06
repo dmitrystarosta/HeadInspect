@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily HeadInspect SSL certificate renewal check
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+Unit=headinspect-certbot-renew.service
+
+[Install]
+WantedBy=timers.target
