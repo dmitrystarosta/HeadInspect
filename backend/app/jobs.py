@@ -149,6 +149,8 @@ class Job:
     blocked_mid_audit: bool = False
     mid_audit_block_status: int | None = None
     sitemap_declared_unfetched: bool = False
+    single_page: bool = False          # F6: only the entered URL, no discovery
+    sitemap_not_found: bool = False    # F7: no sitemap anywhere -> start page only
     created_at: datetime = field(default_factory=utcnow)
     started_at: datetime | None = None
     completed_at: datetime | None = None
@@ -197,7 +199,14 @@ class JobManager:
             if self._domain_cooldowns.get(job.cooldown_key) == job.cooldown_started:
                 self._domain_cooldowns.pop(job.cooldown_key, None)
 
-    async def create(self, requested_url: str, *, client_ip: str, source: str | None = None) -> Job:
+    async def create(
+        self,
+        requested_url: str,
+        *,
+        client_ip: str,
+        source: str | None = None,
+        single_page: bool = False,
+    ) -> Job:
         await self.cleanup()
 
         async with self._create_lock:
@@ -276,6 +285,13 @@ class JobManager:
                 )
 
             site_key = self._cooldown_site_key(requested_url)
+            # F6: a single-page check makes one or two requests, not a site
+            # crawl - it is neither blocked by the domain cooldown nor arms
+            # it. The per-IP RATE_LIMIT_AUDITS limit above still applies.
+            # `stats_site` keeps the site in the daily report either way.
+            stats_site = site_key
+            if single_page:
+                site_key = None
             if site_key is not None:
                 last_started = self._domain_cooldowns.get(site_key)
                 if last_started is not None:
@@ -309,6 +325,7 @@ class JobManager:
                 requested_url=requested_url,
                 client_ip=client_ip,
                 source=source,
+                single_page=single_page,
             )
             self.jobs[job.job_id] = job
 
@@ -316,7 +333,7 @@ class JobManager:
         # Record minimal, non-personal run metadata for the daily report (no-op
         # unless HEADINSPECT_STATS_DB is set). Off the event loop so it never
         # delays the audit; failures are swallowed inside stats.
-        await asyncio.to_thread(stats.record_created, job.job_id, site_key, source, job.created_at)
+        await asyncio.to_thread(stats.record_created, job.job_id, stats_site, source, job.created_at)
         asyncio.create_task(self._run(job))
         return job
 
@@ -502,7 +519,11 @@ class JobManager:
                 discovery_started = monotonic()
                 try:
                     discovered = await asyncio.wait_for(
-                        discover_audit_urls(job.requested_url),
+                        (
+                            discover_audit_urls(job.requested_url, single_page=True)
+                            if job.single_page
+                            else discover_audit_urls(job.requested_url)
+                        ),
                         timeout=DISCOVERY_TIMEOUT,
                     )
                 except asyncio.TimeoutError:
@@ -541,6 +562,9 @@ class JobManager:
                     job.sitemap_urls = discovered["sitemap_urls"]
                     job.sitemap_issues = discovered.get("sitemap_issues", [])
                     job.sitemap_declared_unfetched = discovered.get("sitemap_declared_unfetched", False)
+                    job.sitemap_not_found = (
+                        not job.single_page and discovered.get("sitemap_not_found", False)
+                    )
                     job.discovered_urls = len(urls)
                     job.limited = discovered["limited"]
                     job.access_blocked_status = access_blocked_status
@@ -766,6 +790,8 @@ class JobManager:
             completed_at=job.completed_at,
             error=job.error,
             partial_reason=job.partial_reason,
+            single_page=job.single_page,
+            sitemap_not_found=job.sitemap_not_found,
         )
 
     def results_model(self, job: Job) -> AuditResultsResponse:

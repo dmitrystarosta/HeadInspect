@@ -240,7 +240,7 @@ def _run_analyzer(module: str, empty_model, func, *args, page_url: str):
         return empty_model(errors=[_analyzer_failed_message(module)])
 
 
-async def discover_audit_urls(raw_url: str) -> dict:
+async def discover_audit_urls(raw_url: str, *, single_page: bool = False) -> dict:
     normalized = await validate_public_url(raw_url)
 
     # Сначала проверяем сам введённый URL. Если сайт уже на входе запрещает
@@ -267,6 +267,25 @@ async def discover_audit_urls(raw_url: str) -> dict:
             "limited": False,
             "access_blocked_status": entry.status_code,
             "sitemap_declared_unfetched": False,
+            "sitemap_not_found": False,
+        }
+
+    if single_page:
+        # F6: deliberate single-page check. robots.txt and sitemaps are not
+        # read at all; only the entered page is audited (the entry-page
+        # 401/403/429 check above still applies).
+        return {
+            "normalized_url": normalized,
+            "robots_url": None,
+            "robots_found": None,
+            "robots_sitemap_urls": [],
+            "sitemap_urls": [],
+            "sitemap_issues": [],
+            "urls": [normalized],
+            "limited": False,
+            "access_blocked_status": None,
+            "sitemap_declared_unfetched": False,
+            "sitemap_not_found": False,
         }
 
     robots_url, robots_found, robots_text = await fetch_robots(normalized)
@@ -299,6 +318,14 @@ async def discover_audit_urls(raw_url: str) -> dict:
     # `urls` is non-empty here and there are no issues).
     sitemap_declared_unfetched = bool(robots_sitemaps) and not urls and bool(sitemap_issues)
 
+    # F7: no sitemap exists as far as HeadInspect can tell - robots.txt
+    # declared none and nothing was fetched from the standard locations - so
+    # discovery falls back to the entry page only. Never overlaps with
+    # sitemap_declared_unfetched (that requires a declared sitemap). A sitemap
+    # that was fetched but listed no pages of this site is a different
+    # situation (shown by the Sitemap module) and does not set this flag.
+    sitemap_not_found = not urls and not robots_sitemaps and not processed_sitemaps
+
     if not urls:
         urls = [normalized]
 
@@ -313,6 +340,7 @@ async def discover_audit_urls(raw_url: str) -> dict:
         "limited": limited,
         "access_blocked_status": None,
         "sitemap_declared_unfetched": sitemap_declared_unfetched,
+        "sitemap_not_found": sitemap_not_found,
     }
 
 

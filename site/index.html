@@ -112,6 +112,10 @@
       <form id="home-audit-form" class="audit-form" novalidate>
         <label class="sr-only" for="home-site-url">Адрес сайта</label>
         <div class="url-field"><span class="url-icon" aria-hidden="true">⌁</span><input id="home-site-url" type="url" inputmode="url" autocomplete="url" placeholder="https://example.ru" required><button class="primary-btn" type="submit">Проверить сайт</button></div>
+        <div class="single-page-option">
+          <label><input id="home-single-page" type="checkbox"> Проверить только эту страницу</label>
+          <p class="single-page-hint">robots.txt и карта сайта не читаются — проверяется только введённый адрес. Удобно для отдельной страницы или сайта без sitemap. Пауза между повторными проверками сайта на этот режим не распространяется.</p>
+        </div>
         <p id="home-form-error" class="form-error" role="alert" hidden></p>
       </form>
       <div class="hero-meta"><span>✓ Бесплатно</span><span>✓ Без регистрации</span><span>✓ До 500 страниц</span></div>
