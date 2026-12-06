@@ -1,3 +1,16 @@
+# HeadInspect — зафиксированы версии зависимостей backend (06.12.2026)
+
+- `backend/requirements.txt`: прямые зависимости закреплены через `==` на
+  версиях, которые работают в production (`pip freeze` боевого образа
+  `233fa0833db6`, коммит `4ccf2be`): fastapi 0.165.2, uvicorn[standard] 0.55.0,
+  httpx 0.29.0, pydantic 2.14.4, Pillow 11.3.0, openpyxl 3.1.5. Раньше каждая
+  пересборка подтягивала свежие версии из диапазонов `>=,<`.
+- `backend/requirements-dev.txt`: pytest 8.4.2, pytest-asyncio 0.26.0.
+- `backend/requirements.lock` — справочный полный `pip freeze` боевого образа
+  (26 пакетов); Dockerfile по-прежнему ставит `requirements.txt`.
+- Обновление зависимостей теперь осознанное: поднять пин → полный прогон
+  тестов в Linux → деплой.
+
 # HeadInspect — безопасный деплой и серверная конфигурация в репозитории (06.12.2026)
 
 - **Серверные правки возвращены в репозиторий.** `backend/Dockerfile` создаёт
