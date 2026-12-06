@@ -11,6 +11,7 @@ const workspace = $("#home-audit-workspace");
 const progressCard = $("#home-progress-card");
 const resultsCard = $("#home-results-card");
 const submitBtn = form ? $('button[type="submit"]', form) : null;
+const singlePageBox = $("#home-single-page");
 
 const { setStep, resetSteps } = createStepper("data-home-step");
 
@@ -210,7 +211,22 @@ function renderAuditModule(moduleName, pages, status, jobId) {
   }
 }
 
+const PROGRESS_TEXT_SITE = "Находим карту сайта и готовим данные для всех доступных модулей.";
+const PROGRESS_TEXT_SINGLE = "Проверяем только эту страницу — без robots.txt и карты сайта.";
+
+function setProgressModeText(singlePage) {
+  const p = $(".progress-heading p", progressCard);
+  if (p) p.textContent = singlePage ? PROGRESS_TEXT_SINGLE : PROGRESS_TEXT_SITE;
+}
+
 function renderHomeResult(status, results, jobId) {
+  // F6: reflect the job's mode - the heading, and the checkbox, so that
+  // reopening a saved job or "Проверить заново" keeps the same mode.
+  const singlePage = Boolean(status?.single_page);
+  if (singlePageBox) singlePageBox.checked = singlePage;
+  const heading = $(".results-head h2", resultsCard);
+  if (heading) heading.textContent = singlePage ? "Проверка страницы завершена" : "Общий аудит завершён";
+
   const pages = results?.results || [];
   // Use unique final-URL pages (same de-duplication OG/Meta/Schema already
   // apply) rather than trusting the backend's raw checked_urls/failed_checks
@@ -299,9 +315,12 @@ async function startAudit(url) {
   // report - must be left exactly as it was. Only once the backend has
   // actually accepted the new audit do we clear the old state and switch
   // into the "new audit in progress" view.
+  // F6: send single_page only when chosen - old/normal requests stay
+  // byte-identical to before.
+  const singlePage = Boolean(singlePageBox?.checked);
   const created = await apiFetch("/api/audits", {
     method: "POST",
-    body: JSON.stringify({ url: url.href }),
+    body: JSON.stringify(singlePage ? { url: url.href, single_page: true } : { url: url.href }),
     signal
   });
 
@@ -311,6 +330,7 @@ async function startAudit(url) {
   resetSteps();
   setProgress(0);
   $("#home-audit-host").textContent = url.hostname;
+  setProgressModeText(singlePage);
   $("#home-found-count").textContent = "0";
   $("#home-checked-count").textContent = "0";
   $("#home-total-count").textContent = "0";

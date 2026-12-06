@@ -13,6 +13,10 @@ class AuditRequest(BaseModel):
     # working. Used only for the internal daily-report statistics (audit type);
     # never affects the audit itself. No personal data.
     source: str | None = Field(default=None, max_length=32)
+    # F6: deliberate check of just the entered page - no robots.txt / sitemap
+    # discovery, not subject to (and not arming) the domain cooldown.
+    # Optional and additive: old clients that omit it get the normal audit.
+    single_page: bool = False
 
 
 class OpenGraphData(BaseModel):
@@ -264,6 +268,15 @@ class AuditJobStatus(BaseModel):
     # requests), distinct from `error`, which is reserved for status ==
     # "failed".
     partial_reason: str | None = None
+    # F6: the audit was started in single-page mode (only the entered URL).
+    single_page: bool = False
+    # F7: normal mode, no sitemap was found at all - none declared in
+    # robots.txt and none at the standard locations - so only the start page
+    # was checked. Distinct from the "declared in robots.txt but could not be
+    # fetched" case (which ends as completed_partial with partial_reason).
+    # Use together with `robots_found` to tell "no robots.txt" from
+    # "robots.txt without a Sitemap line".
+    sitemap_not_found: bool = False
 
 
 class AuditResultsResponse(BaseModel):

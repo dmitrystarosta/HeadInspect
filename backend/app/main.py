@@ -81,7 +81,9 @@ async def create_audit(payload: AuditRequest, request: Request) -> AuditCreateRe
     if not client_ip:
         client_ip = request.client.host if request.client else "unknown"
 
-    job = await job_manager.create(payload.url, client_ip=client_ip, source=payload.source)
+    job = await job_manager.create(
+        payload.url, client_ip=client_ip, source=payload.source, single_page=payload.single_page
+    )
     return AuditCreateResponse(
         job_id=job.job_id,
         status=job.status,

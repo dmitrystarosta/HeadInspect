@@ -1562,3 +1562,19 @@ button.audit-module-head { cursor:pointer; }.module-status { width:9px; height:9
     .main-nav a:hover { background: var(--surface-2); }
   }
 }
+
+/* F6: "Проверить только эту страницу" option under the home URL field. */
+.single-page-option { margin: 12px 2px 0; }
+.single-page-option label { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 700; color: #334155; cursor: pointer; }
+.single-page-option input { width: 16px; height: 16px; accent-color: var(--accent); }
+.single-page-hint { margin: 4px 0 0 24px; color: var(--muted); font-size: 12px; line-height: 1.5; max-width: 640px; }
+
+/* F6/F7: neutral informational notice about the audit scope. */
+.issue-box.info { background: #eff6ff; color: #1e3a5f; border: 1px solid #dbeafe; }
+.issue-box.info p { margin: 4px 0 0; }
+.issue-box.info code { font-size: 12px; background: rgba(255,255,255,.7); padding: 0 4px; border-radius: 4px; }
+@media (prefers-color-scheme: dark) {
+  .single-page-option label { color: #d6deea; }
+  .issue-box.info { background: #132744; color: #c9d6e8; border-color: #1f3a63; }
+  .issue-box.info code { background: rgba(0,0,0,.25); }
+}

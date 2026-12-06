@@ -402,7 +402,44 @@
   // started blocking automated requests mid-run), but some pages were
   // successfully checked and are still shown. The backend already composed
   // a plain-language explanation in `partial_reason` - just display it.
+  // F6 / F7: notices about the audit's *scope* (as opposed to it stopping
+  // early): the user deliberately checked a single page, or no sitemap was
+  // found so only the start page could be checked. Cleared on every render
+  // so nothing bleeds across jobs (same rule as the partial banner below).
+  function renderScopeNotice(resultsCard, status) {
+    $$(".hi-scope-banner", resultsCard).forEach(el => el.remove());
+    if (!status) return;
+
+    let title = null;
+    let body = "";
+    if (status.single_page) {
+      const url = status.normalized_url || status.requested_url || "";
+      title = "Проверена одна страница";
+      body = `<p>Режим «Проверить только эту страницу»: robots.txt и карта сайта не читались, проверен только адрес ${url ? `<b>${escapeHtml(url)}</b>` : "из запроса"}.</p>`
+        + "<p>Чтобы проверить весь сайт, снимите галочку и запустите проверку заново.</p>";
+    } else if (status.sitemap_not_found) {
+      title = "Карта сайта не найдена — проверена только стартовая страница";
+      const where = status.robots_found
+        ? "robots.txt найден, но в нём нет строки <code>Sitemap:</code>, а по стандартным адресам (<code>/sitemap.xml</code>, <code>/sitemap_index.xml</code>) карты нет."
+        : "robots.txt не найден, и по стандартным адресам (<code>/sitemap.xml</code>, <code>/sitemap_index.xml</code>) карты сайта тоже нет.";
+      body = `<p>${where}</p>`
+        + "<p>HeadInspect не обходит сайт по ссылкам: список страниц для проверки он берёт только из sitemap. "
+        + "Добавьте карту сайта по адресу <code>/sitemap.xml</code> или укажите её в robots.txt строкой "
+        + "<code>Sitemap: https://ваш-сайт/sitemap.xml</code> — тогда в следующий раз будут проверены все страницы.</p>";
+    }
+    if (!title) return;
+
+    const banner = document.createElement("div");
+    banner.className = "issue-box info hi-scope-banner";
+    banner.innerHTML = `<strong>${title}</strong>${body}`;
+    resultsCard.prepend(banner);
+  }
+
   function renderPartialNotice(resultsCard, status) {
+    // Scope notices (F6/F7) are rendered by every page that renders the
+    // partial notice, so they appear on the home page and all module pages.
+    renderScopeNotice(resultsCard, status);
+
     // Always clear any banner left over from a *previous* job rendered
     // into this same, reused DOM element first - job state must never
     // bleed across jobs. Without this, a site that completes normally
@@ -604,6 +641,7 @@
     renderAccessBlocked,
     renderJobExpired,
     renderPartialNotice,
+    renderScopeNotice,
     isCompletedStatus,
     describeCheckReason,
     uniqueContentPages,
