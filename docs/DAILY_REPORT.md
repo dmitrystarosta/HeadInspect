@@ -53,56 +53,24 @@
 
 ## Развёртывание (действия на сервере)
 
-Изменения инфраструктуры применяются вручную — в архиве `compose.yaml` и
-`Dockerfile` намеренно не меняются.
+С 06.12.2026 вся нужная конфигурация — в репозитории: `backend/Dockerfile`
+создаёт каталог `/data`, `backend/compose.yaml` подключает `.env`, задаёт
+`HEADINSPECT_STATS_DB=/data/headinspect-stats.db` и монтирует volume
+`headinspect-stats` (в production — `backend_headinspect-stats`). Вручную
+нужно только:
 
-**1. Dockerfile** — создать каталог данных с нужным владельцем (контейнер
-работает под non-root `headinspect`). Добавить перед строкой `USER headinspect`:
-
-```dockerfile
-RUN mkdir -p /data && chown headinspect:headinspect /data
-```
-
-**2. compose.yaml** — примонтировать том и подключить `.env`:
-
-```yaml
-services:
-  api:
-    # ...существующие настройки...
-    env_file:
-      - .env
-    environment:
-      HEADINSPECT_ENV: production
-      HEADINSPECT_USER_AGENT: "HeadInspectBot/0.4 (+https://headinspect.ru/)"
-      HEADINSPECT_STATS_DB: /data/headinspect-stats.db
-    volumes:
-      - headinspect-stats:/data
-
-volumes:
-  headinspect-stats:
-```
-
-**3. `.env`** рядом с `compose.yaml` (НЕ коммитить):
-
-```dotenv
-HEADINSPECT_REPORT_TO=owner@example.ru
-HEADINSPECT_SMTP_HOST=smtp.example.ru
-HEADINSPECT_SMTP_PORT=587
-HEADINSPECT_SMTP_USER=headinspect
-HEADINSPECT_SMTP_PASSWORD=СЕКРЕТ
-HEADINSPECT_SMTP_FROM=headinspect@example.ru
-HEADINSPECT_SMTP_TLS=starttls
-```
-
-**4. Пересобрать и поднять контейнер:**
+**1. `.env`** рядом с `compose.yaml` (НЕ коммитить), по шаблону
+`backend/.env.example`:
 
 ```bash
-cd backend
-docker compose build
-docker compose up -d
+cp backend/.env.example backend/.env && chmod 600 backend/.env
+# заполнить значения
 ```
 
-**5. Cron на хосте** (00:05 МСК, без постоянно работающих сервисов).
+**2. Деплой** — `backend/deploy.sh` (проверяет `.env`, volume и после запуска —
+что статистика и SMTP-переменные на месте), см. `docs/deploy.md`.
+
+**3. Cron на хосте** (00:05 МСК, без постоянно работающих сервисов).
 
 Cron в Ubuntu 24.04 (ISC cron) запускает задания по **системной** временной зоне
 и **не поддерживает** строку `CRON_TZ` — на неё полагаться нельзя. Поэтому
@@ -116,7 +84,8 @@ timedatectl   # строка "Time zone:"
   ```cron
   5 21 * * * cd /путь/к/backend && docker compose exec -T api python -m app.daily_report >> /var/log/headinspect-report.log 2>&1
   ```
-- Сервер в **Europe/Moscow**: используйте `5 0 * * *` с той же командой.
+- Сервер в **Europe/Moscow** (так на production, проверено 06.12.2026):
+  используйте `5 0 * * *` с той же командой — см. `docs/server/crontab.txt`.
 - Другая зона: пересчитайте 00:05 МСК в неё, либо переведите сервер на нужную
   зону (`sudo timedatectl set-timezone …`).
 

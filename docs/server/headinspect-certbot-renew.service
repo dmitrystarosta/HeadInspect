@@ -1,0 +1,6 @@
+[Unit]
+Description=Renew HeadInspect SSL certificate
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/certbot renew --quiet

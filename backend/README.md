@@ -1,5 +1,9 @@
 # HeadInspect backend v0.3
 
+> Исторический README первой версии (Open Graph MVP). Актуальные описания:
+> модули — корневой `README.md`, контекст разработки — `CLAUDE.md`,
+> деплой и откат — `docs/deploy.md`, ежедневный отчёт — `docs/DAILY_REPORT.md`.
+
 Open Graph MVP, уже рассчитанный на публичное подключение после reverse proxy/rate limit.
 
 ## Что проверяет OG

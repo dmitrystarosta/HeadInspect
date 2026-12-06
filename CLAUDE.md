@@ -10,7 +10,8 @@ Open Graph, Schema.org, Sitemap, Canonical, Images). Подробности — 
 - **Backend** — Python 3.12 / FastAPI / Uvicorn в Docker (`backend/`), за nginx,
   на `api.headinspect.ru`. Задания и результаты аудита живут в RAM; статистика —
   опциональный SQLite (`HEADINSPECT_STATS_DB`), плюс ежедневный email-отчёт.
-  Деплой backend — вручную, **не** через CI.
+  Деплой backend — вручную владельцем, **не** через CI: `backend/deploy.sh`
+  (проверки, откат), порядок — `docs/deploy.md`; серверные файлы — `docs/server/`.
 
 ## Карта кода
 

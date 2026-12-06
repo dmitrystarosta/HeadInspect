@@ -5,9 +5,17 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:8000:8000"
+    # SMTP settings and the report recipient for the daily report live in
+    # backend/.env (never committed; template: .env.example). Optional so a
+    # local build without .env still works; the production deploy script
+    # refuses to run without it (see docs/deploy.md).
+    env_file:
+      - path: .env
+        required: false
     environment:
       HEADINSPECT_ENV: production
       HEADINSPECT_USER_AGENT: "HeadInspectBot/0.4 (+https://headinspect.ru/)"
+      HEADINSPECT_STATS_DB: /data/headinspect-stats.db
     mem_limit: 448m
     cpus: 0.85
     security_opt:
@@ -17,3 +25,13 @@ services:
       options:
         max-size: "5m"
         max-file: "3"
+    volumes:
+      - headinspect-stats:/data
+
+# Statistics database. Docker names it "<project>_headinspect-stats"; the
+# project name defaults to the directory name, so in production (compose.yaml
+# in .../backend) the volume is "backend_headinspect-stats". Do not rename the
+# key or run compose from a differently named directory / with -p, or a new
+# empty volume will be created and statistics will appear to reset.
+volumes:
+  headinspect-stats:
