@@ -14,6 +14,8 @@ as "не удалось определить" and never fails the page or the ot
 from __future__ import annotations
 
 import asyncio
+import logging
+import re
 from time import monotonic
 from urllib.parse import urlsplit
 
@@ -32,6 +34,8 @@ from ..fetcher import safe_fetch
 from ..models import ImageItem, ImagesData
 from ..security import normalize_public_url, resolve_relative_url
 
+
+logger = logging.getLogger("uvicorn.error")
 
 # A HEAD never carries a body, so the global size cap is irrelevant here; pass
 # a value large enough that safe_fetch's Content-Length guard never trips on a
@@ -52,6 +56,42 @@ _EXT_FORMATS = {
     "png": "PNG", "gif": "GIF", "webp": "WEBP", "avif": "AVIF",
     "svg": "SVG", "bmp": "BMP", "ico": "ICO", "tif": "TIFF", "tiff": "TIFF",
 }
+
+
+_DATA_MEDIA_RE = re.compile(r"^data:\s*image/([a-z0-9.+\-]+)", re.IGNORECASE)
+_DATA_MEDIA_FORMATS = {**_EXT_FORMATS, "svg+xml": "SVG", "x-icon": "ICO",
+                       "vnd.microsoft.icon": "ICO", "pjpeg": "JPEG"}
+_URL_SCHEME_RE = re.compile(r"^\s*([A-Za-z][A-Za-z0-9+.\-]*):")
+_DATA_RAW_MAX = 80
+_DATA_NOTE = "встроенное изображение (data:), доступность не проверяется"
+
+
+def _raw_scheme(raw: str | None) -> str | None:
+    """Explicit URL scheme of a raw src as written in the HTML (lowercased),
+    or None for a relative / protocol-relative / bare reference."""
+    if not raw:
+        return None
+    m = _URL_SCHEME_RE.match(raw)
+    return m.group(1).lower() if m else None
+
+
+def _is_data_uri(raw: str | None) -> bool:
+    return _raw_scheme(raw) == "data"
+
+
+def _is_foreign_scheme(raw: str | None) -> bool:
+    """blob:, about:, javascript:, etc. - neither http(s) nor data:. Such a
+    src is skipped: no network check, no error."""
+    scheme = _raw_scheme(raw)
+    return scheme is not None and scheme not in {"http", "https", "data"}
+
+
+def _data_uri_format(raw: str) -> str | None:
+    m = _DATA_MEDIA_RE.match(raw.strip())
+    if not m:
+        return None
+    sub = m.group(1).lower()
+    return _DATA_MEDIA_FORMATS.get(sub, sub.upper())
 
 
 def _guess_format(url: str | None) -> str | None:
@@ -129,14 +169,37 @@ def _is_tracking_pixel(url: str | None) -> bool:
 
 
 def _parse_srcset(srcset: str) -> list[str]:
-    """Extract the candidate URLs from a srcset value (the URL token of each
-    comma-separated candidate, dropping the width/pixel descriptor)."""
+    """Extract the candidate URLs from a srcset value, dropping the
+    width/pixel descriptors. Follows the HTML srcset algorithm: a URL is a
+    run of non-whitespace (it may itself contain commas, e.g. a
+    "data:image/gif;base64,..." candidate), trailing commas end it, and the
+    descriptors run up to the next comma outside parentheses."""
     urls: list[str] = []
-    for candidate in srcset.split(","):
-        candidate = candidate.strip()
-        if not candidate:
-            continue
-        urls.append(candidate.split()[0])
+    i, n = 0, len(srcset)
+    while i < n:
+        while i < n and (srcset[i].isspace() or srcset[i] == ","):
+            i += 1
+        if i >= n:
+            break
+        start = i
+        while i < n and not srcset[i].isspace():
+            i += 1
+        url = srcset[start:i]
+        if url.endswith(","):
+            url = url.rstrip(",")
+        else:
+            depth = 0
+            while i < n:
+                ch = srcset[i]
+                if ch == "(":
+                    depth += 1
+                elif ch == ")" and depth:
+                    depth -= 1
+                elif ch == "," and not depth:
+                    break
+                i += 1
+        if url:
+            urls.append(url)
     return urls
 
 
@@ -237,8 +300,15 @@ async def _check_availability(items: list[ImageItem], ctx: ImageAuditContext) ->
     Items not resolved within the budget are marked inconclusive, never
     errored - a slow image host must not fail the page."""
     async def one(item: ImageItem) -> None:
-        info = await ctx.availability(item.src)
-        _apply_availability(item, info)
+        try:
+            info = await ctx.availability(item.src)
+            _apply_availability(item, info)
+        except Exception:
+            # Defence in depth: an unexpected error checking one image is
+            # inconclusive for that image only.
+            logger.exception("Images: unexpected error checking %s", item.src)
+            if item.availability_note is None:
+                item.availability_note = "не удалось определить: внутренняя ошибка проверки"
 
     try:
         await asyncio.wait_for(
@@ -255,16 +325,25 @@ async def analyze_images(parser, page_url: str, ctx: ImageAuditContext | None) -
     data = ImagesData()
 
     def resolve(raw: str) -> str | None:
-        if not raw:
+        # Only http(s) (absolute or relative) references resolve to a
+        # checkable URL; data:/blob:/javascript:/... never touch the network.
+        if not raw or _raw_scheme(raw) not in {None, "http", "https"}:
             return None
         try:
             return normalize_public_url(resolve_relative_url(page_url, raw))
-        except HTTPException:
+        except (HTTPException, ValueError):
             return None
 
     # Analytics/tracking pixels are not content images - drop them up front so
     # they never enter the count, availability checks, warnings or errors.
-    records = [rec for rec in parser.images if not _is_tracking_pixel(resolve(rec["src"]))]
+    def keep(rec: dict) -> bool:
+        try:
+            return not _is_foreign_scheme(rec["src"]) and not _is_tracking_pixel(resolve(rec["src"]))
+        except Exception:
+            logger.exception("Images: unexpected error filtering image, page=%s", page_url)
+            return False
+
+    records = [rec for rec in parser.images if keep(rec)]
     data.total = len(records)
 
     items_by_url: dict[str, ImageItem] = {}
@@ -284,10 +363,18 @@ async def analyze_images(parser, page_url: str, ctx: ImageAuditContext | None) -
         order.append(item)
         return item
 
-    for idx, rec in enumerate(records[:IMAGES_MAX_PER_PAGE]):
+    def add_record(idx: int, rec: dict) -> None:
         raw = rec["src"]
         url = resolve(raw)
         item = add_candidate(raw, url, "img")
+        if url is None and _is_data_uri(raw):
+            # Inline image: a valid picture, not a broken URL. Never checked
+            # over the network, never an error; format from the media type.
+            item.format_guess = item.format_guess or _data_uri_format(raw)
+            item.availability_note = _DATA_NOTE
+            # Base64 payloads can be huge - keep only a short prefix for display.
+            if raw and len(raw) > _DATA_RAW_MAX:
+                item.raw_src = raw[:_DATA_RAW_MAX] + "…"
 
         # Markup lives on the <img>, so set it on the (possibly shared) item.
         has_alt = rec["alt"] is not None
@@ -322,21 +409,35 @@ async def analyze_images(parser, page_url: str, ctx: ImageAuditContext | None) -
             if w not in item.warnings:
                 item.warnings.append(w)
 
-        if url is None:
+        if url is None and item.availability_note is None:
             item.availability_note = "нет src" if not raw else "некорректный URL изображения"
 
-        for cand in _parse_srcset(rec["srcset"]):
-            cand_url = resolve(cand)
-            if cand_url and _is_tracking_pixel(cand_url):
-                continue
-            add_candidate(cand, cand_url, "srcset")
+        add_srcset(rec["srcset"])
+
+    def add_srcset(srcset: str) -> None:
+        for cand in _parse_srcset(srcset):
+            try:
+                # Inline/foreign-scheme candidates are skipped, not "broken".
+                if _raw_scheme(cand) not in {None, "http", "https"}:
+                    continue
+                cand_url = resolve(cand)
+                if cand_url and _is_tracking_pixel(cand_url):
+                    continue
+                add_candidate(cand, cand_url, "srcset")
+            except Exception:
+                logger.exception("Images: unexpected error on srcset candidate, page=%s", page_url)
+
+    # Defence in depth: one odd image must never fail the page, the other
+    # modules or the audit - an unexpected error is logged and the image is
+    # skipped (or noted), and processing continues with the next one.
+    for idx, rec in enumerate(records[:IMAGES_MAX_PER_PAGE]):
+        try:
+            add_record(idx, rec)
+        except Exception:
+            logger.exception("Images: unexpected error on image, page=%s", page_url)
 
     for srcset in parser.picture_source_srcsets:
-        for cand in _parse_srcset(srcset):
-            cand_url = resolve(cand)
-            if cand_url and _is_tracking_pixel(cand_url):
-                continue
-            add_candidate(cand, cand_url, "srcset")
+        add_srcset(srcset)
 
     if len(order) > IMAGES_MAX_PER_PAGE:
         order = order[:IMAGES_MAX_PER_PAGE]

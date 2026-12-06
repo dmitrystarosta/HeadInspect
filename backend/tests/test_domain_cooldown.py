@@ -141,10 +141,10 @@ async def test_cooldown_applies_regardless_of_client_ip(monkeypatch):
         await manager.create("https://example.ru/", client_ip="9.9.9.9")
 
 
-async def test_failed_job_still_enforces_cooldown(monkeypatch):
-    """A job that ends up `failed` already made real requests against the
-    site before failing - the cooldown recorded at creation time is not
-    lifted just because the job later failed."""
+async def test_failed_job_lifts_cooldown(monkeypatch):
+    """Task 2: a `failed` audit gave the user nothing, so it no longer
+    blocks a retry with 429 - _run's finally lifts the cooldown stamp this
+    job armed. (Per-IP RATE_LIMIT_AUDITS still bounds frequent retries.)"""
     import asyncio
 
     manager = JobManager()
@@ -152,6 +152,7 @@ async def test_failed_job_still_enforces_cooldown(monkeypatch):
     async def fail_run(self, job) -> None:
         job.status = "failed"
         job.error = "boom"
+        await self._release_cooldown_if_failed(job)
 
     monkeypatch.setattr(JobManager, "_run", fail_run)
 
@@ -159,9 +160,8 @@ async def test_failed_job_still_enforces_cooldown(monkeypatch):
     await asyncio.sleep(0)  # let the asyncio.create_task'd _run actually execute
     assert job.status == "failed"
 
-    with pytest.raises(HTTPException) as exc_info:
-        await manager.create("https://example.ru/", client_ip="1.1.1.1")
-    assert exc_info.value.status_code == 429
+    job2 = await manager.create("https://example.ru/", client_ip="1.1.1.1")
+    assert job2.job_id != job.job_id
 
 
 async def test_completed_partial_job_still_enforces_cooldown(monkeypatch):
