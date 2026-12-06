@@ -406,9 +406,37 @@
   // early): the user deliberately checked a single page, or no sitemap was
   // found so only the start page could be checked. Cleared on every render
   // so nothing bleeds across jobs (same rule as the partial banner below).
+  // F1: provider names for the anti-bot stub notice.
+  const ANTIBOT_SIGNAL_TEXT = {
+    cloudflare: "страница проверки браузера Cloudflare",
+    "ddos-guard": "страница проверки DDoS-Guard",
+    "js-challenge": "JavaScript-проверка браузера",
+    challenge: "страница проверки браузера",
+    identical: "одинаковая почти пустая страница на всех проверенных адресах",
+  };
+
+  function renderAntibotNotice(resultsCard, status) {
+    $$(".hi-antibot-banner", resultsCard).forEach(el => el.remove());
+    if (!status?.antibot_stub_suspected) return false;
+    const what = ANTIBOT_SIGNAL_TEXT[status.antibot_stub_signal] || "страница проверки браузера";
+    const banner = document.createElement("div");
+    banner.className = "issue-box alert hi-antibot-banner";
+    banner.innerHTML = "<strong>Сайт отдал антибот-заглушку вместо страниц — результаты недостоверны</strong>"
+      + `<p>Вместо содержимого сайта сервер вернул HeadInspect защитную страницу (${escapeHtml(what)}). `
+      + "Ошибки и предупреждения ниже относятся к этой заглушке, а не к реальным страницам сайта.</p>"
+      + "<p>Чтобы получить настоящий отчёт, разрешите доступ для <code>HeadInspectBot</code> в настройках "
+      + "защиты сайта (Cloudflare, DDoS-Guard и т. п.) и запустите проверку заново.</p>";
+    resultsCard.prepend(banner);
+    return true;
+  }
+
   function renderScopeNotice(resultsCard, status) {
     $$(".hi-scope-banner", resultsCard).forEach(el => el.remove());
-    if (!status) return;
+    // F1: when the site answered with an anti-bot stub, "no sitemap found"
+    // is most likely a consequence of the stub, so F7 is not shown then. The
+    // anti-bot banner is rendered last, i.e. prepended above everything else.
+    const stub = Boolean(status?.antibot_stub_suspected);
+    if (!status) { renderAntibotNotice(resultsCard, status); return; }
 
     let title = null;
     let body = "";
@@ -417,7 +445,7 @@
       title = "Проверена одна страница";
       body = `<p>Режим «Проверить только эту страницу»: robots.txt и карта сайта не читались, проверен только адрес ${url ? `<b>${escapeHtml(url)}</b>` : "из запроса"}.</p>`
         + "<p>Чтобы проверить весь сайт, снимите галочку и запустите проверку заново.</p>";
-    } else if (status.sitemap_not_found) {
+    } else if (status.sitemap_not_found && !stub) {
       title = "Карта сайта не найдена — проверена только стартовая страница";
       const where = status.robots_found
         ? "robots.txt найден, но в нём нет строки <code>Sitemap:</code>, а по стандартным адресам (<code>/sitemap.xml</code>, <code>/sitemap_index.xml</code>) карты нет."
@@ -427,12 +455,13 @@
         + "Добавьте карту сайта по адресу <code>/sitemap.xml</code> или укажите её в robots.txt строкой "
         + "<code>Sitemap: https://ваш-сайт/sitemap.xml</code> — тогда в следующий раз будут проверены все страницы.</p>";
     }
-    if (!title) return;
-
-    const banner = document.createElement("div");
-    banner.className = "issue-box info hi-scope-banner";
-    banner.innerHTML = `<strong>${title}</strong>${body}`;
-    resultsCard.prepend(banner);
+    if (title) {
+      const banner = document.createElement("div");
+      banner.className = "issue-box info hi-scope-banner";
+      banner.innerHTML = `<strong>${title}</strong>${body}`;
+      resultsCard.prepend(banner);
+    }
+    renderAntibotNotice(resultsCard, status);
   }
 
   function renderPartialNotice(resultsCard, status) {
@@ -642,6 +671,7 @@
     renderJobExpired,
     renderPartialNotice,
     renderScopeNotice,
+    renderAntibotNotice,
     isCompletedStatus,
     describeCheckReason,
     uniqueContentPages,

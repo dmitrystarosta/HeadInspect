@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 
 class AuditRequest(BaseModel):
@@ -193,6 +193,10 @@ CheckFailureReason = Literal["network", "timeout", "content_type", "access_block
 
 
 class PageResult(BaseModel):
+    # Internal per-page anti-bot stub signals (app.antibot.inspect_page);
+    # private, never serialized into the API response.
+    _antibot: dict | None = PrivateAttr(default=None)
+
     url: str
     requested_url: str | None = None
     status_code: int | None = None
@@ -277,6 +281,14 @@ class AuditJobStatus(BaseModel):
     # Use together with `robots_found` to tell "no robots.txt" from
     # "robots.txt without a Sitemap line".
     sitemap_not_found: bool = False
+    # F1: the site most likely answered with an anti-bot challenge page
+    # (Cloudflare / DDoS-Guard / JS check) instead of its content, so the
+    # results describe the stub and are unreliable. Status stays completed.
+    # `antibot_stub_signal`: "cloudflare" | "ddos-guard" | "js-challenge" |
+    # "challenge" (known marker) or "identical" (same near-empty HTML on
+    # several URLs). Never set for 401/403/429 (that is access_blocked).
+    antibot_stub_suspected: bool = False
+    antibot_stub_signal: str | None = None
 
 
 class AuditResultsResponse(BaseModel):
