@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 
+from . import antibot
 from .analyzers.canonical import analyze_canonical
 from .analyzers.images import ImageAuditContext, analyze_images
 from .analyzers.meta import analyze_meta
@@ -178,10 +179,20 @@ async def _fetch_and_analyze(url: str, image_ctx: ImageAuditContext | None = Non
         warnings.append(f"HTTP {result.status_code}")
 
     parser = MetadataParser()
+    html_text = ""
     try:
-        parser.feed(decode_html(result.content, result.headers.get("content-type")))
+        html_text = decode_html(result.content, result.headers.get("content-type"))
+        parser.feed(html_text)
     except Exception:
         errors.append("Не удалось разобрать HTML")
+
+    # F1: per-page anti-bot stub signals (no extra request; small pages only).
+    stub_signals = None
+    if 200 <= result.status_code < 300 and html_text:
+        try:
+            stub_signals = antibot.inspect_page(result.content, result.headers, html_text)
+        except Exception:
+            logger.exception("Anti-bot stub inspection failed: %s", url)
 
     # Defence in depth: each analyzer is isolated, so an unexpected error in
     # one module (a malformed URL we did not anticipate, a parser edge case)
@@ -210,7 +221,7 @@ async def _fetch_and_analyze(url: str, image_ctx: ImageAuditContext | None = Non
         logger.exception("Images analyzer failed: %s", url)
         images_data = ImagesData(errors=[_analyzer_failed_message("Images")])
 
-    return PageResult(
+    page = PageResult(
         url=result.url,
         requested_url=url,
         status_code=result.status_code,
@@ -224,6 +235,8 @@ async def _fetch_and_analyze(url: str, image_ctx: ImageAuditContext | None = Non
         errors=errors,
         warnings=warnings,
     )
+    page._antibot = stub_signals
+    return page
 
 
 def _analyzer_failed_message(module: str) -> str:

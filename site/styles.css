@@ -1578,3 +1578,14 @@ button.audit-module-head { cursor:pointer; }.module-status { width:9px; height:9
   .issue-box.info { background: #132744; color: #c9d6e8; border-color: #1f3a63; }
   .issue-box.info code { background: rgba(0,0,0,.25); }
 }
+
+/* F1: anti-bot stub warning - the most prominent notice, always on top. */
+.issue-box.alert { background: #fff7ed; color: #7c2d12; border: 1px solid #fdba74; }
+.issue-box.alert strong { color: #9a3412; }
+.issue-box.alert p { margin: 4px 0 0; }
+.issue-box.alert code { font-size: 12px; background: rgba(255,255,255,.7); padding: 0 4px; border-radius: 4px; }
+@media (prefers-color-scheme: dark) {
+  .issue-box.alert { background: #2a1a0e; color: #f3d3b8; border-color: #7c3a12; }
+  .issue-box.alert strong { color: #fdba74; }
+  .issue-box.alert code { background: rgba(0,0,0,.25); }
+}

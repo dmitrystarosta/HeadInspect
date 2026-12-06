@@ -13,6 +13,7 @@ from fastapi import HTTPException
 
 from . import stats
 from .analyzers.images import ImageAuditContext
+from .antibot import detect_stub
 from .audit import ACCESS_BLOCKED_STATUS_CODES, discover_audit_urls, run_pages
 from .canonical_resolve import resolve_canonicals
 from .config import (
@@ -151,6 +152,8 @@ class Job:
     sitemap_declared_unfetched: bool = False
     single_page: bool = False          # F6: only the entered URL, no discovery
     sitemap_not_found: bool = False    # F7: no sitemap anywhere -> start page only
+    antibot_stub_suspected: bool = False  # F1: results describe a challenge page
+    antibot_stub_signal: str | None = None
     created_at: datetime = field(default_factory=utcnow)
     started_at: datetime | None = None
     completed_at: datetime | None = None
@@ -603,6 +606,19 @@ class JobManager:
                 self._apply_meta_duplicate_warnings(job.results)
                 self._apply_image_reuse(job.results)
                 resolve_canonicals(job.results)
+                try:
+                    stub, stub_signal = detect_stub(job.results)
+                except Exception:
+                    logger.exception("Audit %s anti-bot stub detection failed", job.job_id)
+                    stub, stub_signal = False, None
+                if stub:
+                    logger.warning(
+                        "Audit %s: anti-bot stub suspected (%s), ip=%s url=%s",
+                        job.job_id, stub_signal, job.client_ip, job.requested_url,
+                    )
+                async with job.lock:
+                    job.antibot_stub_suspected = stub
+                    job.antibot_stub_signal = stub_signal
 
                 async with job.lock:
                     if outcome == "completed":
@@ -792,6 +808,8 @@ class JobManager:
             partial_reason=job.partial_reason,
             single_page=job.single_page,
             sitemap_not_found=job.sitemap_not_found,
+            antibot_stub_suspected=job.antibot_stub_suspected,
+            antibot_stub_signal=job.antibot_stub_signal,
         )
 
     def results_model(self, job: Job) -> AuditResultsResponse:
