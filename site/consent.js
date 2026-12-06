@@ -22,6 +22,25 @@
     })(window,document,"script","https://mc.yandex.ru/metrika/tag.js?id="+METRIKA_ID,"ym");
 
     ym(METRIKA_ID,"init",{ssr:true,webvisor:true,clickmap:true,ecommerce:"dataLayer",referrer:document.referrer,url:location.href,accurateTrackBounce:true,trackLinks:true});
+    trackTheme();
+  }
+
+  // F5: the visit's colour theme (dark/light, from the OS/browser setting the
+  // site follows via prefers-color-scheme) as a visit parameter. Runs only
+  // from loadMetrika(), i.e. only after consent and only once per page (the
+  // __headinspectMetrikaLoaded guard above); a theme switch during the visit
+  // sends an update. No personal data.
+  function trackTheme() {
+    if (typeof window.matchMedia !== "function") return;
+    let mql;
+    try { mql = window.matchMedia("(prefers-color-scheme: dark)"); } catch (_) { return; }
+    if (!mql) return;
+    const send = () => {
+      try { ym(METRIKA_ID, "params", { theme: mql.matches ? "dark" : "light" }); } catch (_) {}
+    };
+    send();
+    if (typeof mql.addEventListener === "function") mql.addEventListener("change", send);
+    else if (typeof mql.addListener === "function") mql.addListener(send); // old Safari
   }
 
   function showNotice() {
