@@ -18,8 +18,9 @@
   - Выполнено: 2026-08-31.
   - Ключ cooldown — hostname из normalize_public_url() (без учёта
     схемы/порта/пути/query/fragment, www/non-www остаются раздельными -
-    как и в остальном коде HeadInspect). Отсчёт с момента создания job,
-    не снимается для failed/completed_partial. Ответ API: 429 с
+    как и в остальном коде HeadInspect). Отсчёт с момента создания job;
+    сохраняется для completed/completed_partial, снимается для failed
+    (с 04.12.2026, PR №2). Ответ API: 429 с
     Retry-After и понятным текстом, существующий контракт не менялся.
   - `backend/app/config.py` (`DOMAIN_COOLDOWN_SECONDS`),
     `backend/app/jobs.py` (`JobManager.create`, `_cooldown_site_key`).

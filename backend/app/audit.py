@@ -16,7 +16,7 @@ from .analyzers.schema import analyze_schema
 from .config import MAX_HTML_BYTES, PAGE_CONCURRENCY, PAGE_TIMEOUT
 from .fetcher import safe_fetch
 from .htmlmeta import MetadataParser, decode_html
-from .models import PageResult
+from .models import CanonicalData, ImagesData, MetaData, OpenGraphData, PageResult, SchemaData
 from .robots import fetch_robots, sitemap_urls_from_robots
 from .security import validate_public_url
 from .sitemap import discover_urls
@@ -183,14 +183,32 @@ async def _fetch_and_analyze(url: str, image_ctx: ImageAuditContext | None = Non
     except Exception:
         errors.append("Не удалось разобрать HTML")
 
-    og_data, og_errors, og_warnings = await analyze_open_graph(parser.og, result.url)
-    errors.extend(og_errors)
-    warnings.extend(og_warnings)
+    # Defence in depth: each analyzer is isolated, so an unexpected error in
+    # one module (a malformed URL we did not anticipate, a parser edge case)
+    # is logged and reported as that module's own error - the page, the
+    # other modules and the audit carry on. The response shape is unchanged:
+    # the failed module gets its default (empty) data plus an error line.
+    try:
+        og_data, og_errors, og_warnings = await analyze_open_graph(parser.og, result.url)
+        errors.extend(og_errors)
+        warnings.extend(og_warnings)
+    except Exception:
+        logger.exception("Open Graph analyzer failed: %s", url)
+        og_data = OpenGraphData()
+        errors.append(_analyzer_failed_message("Open Graph"))
 
-    meta_data = analyze_meta(parser)
-    schema_data = analyze_schema(parser.json_ld_blocks, parser.microdata_types)
-    canonical_data = analyze_canonical(parser, result.headers, url, result.url)
-    images_data = await analyze_images(parser, result.url, image_ctx)
+    meta_data = _run_analyzer("Meta", MetaData, analyze_meta, parser, page_url=url)
+    schema_data = _run_analyzer(
+        "Schema.org", SchemaData, analyze_schema, parser.json_ld_blocks, parser.microdata_types, page_url=url
+    )
+    canonical_data = _run_analyzer(
+        "Canonical", CanonicalData, analyze_canonical, parser, result.headers, url, result.url, page_url=url
+    )
+    try:
+        images_data = await analyze_images(parser, result.url, image_ctx)
+    except Exception:
+        logger.exception("Images analyzer failed: %s", url)
+        images_data = ImagesData(errors=[_analyzer_failed_message("Images")])
 
     return PageResult(
         url=result.url,
@@ -206,6 +224,20 @@ async def _fetch_and_analyze(url: str, image_ctx: ImageAuditContext | None = Non
         errors=errors,
         warnings=warnings,
     )
+
+
+def _analyzer_failed_message(module: str) -> str:
+    return f"{module}: не удалось проанализировать страницу (внутренняя ошибка анализатора)"
+
+
+def _run_analyzer(module: str, empty_model, func, *args, page_url: str):
+    """Run a synchronous analyzer; on an unexpected exception log it and
+    return the module's empty data with an error line instead of failing."""
+    try:
+        return func(*args)
+    except Exception:
+        logger.exception("%s analyzer failed: %s", module, page_url)
+        return empty_model(errors=[_analyzer_failed_message(module)])
 
 
 async def discover_audit_urls(raw_url: str) -> dict:

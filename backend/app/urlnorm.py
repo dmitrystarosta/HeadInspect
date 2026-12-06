@@ -51,7 +51,12 @@ def canonical_equiv_key(url: str) -> str | None:
     if not host:
         return None
 
-    port = parts.port
+    try:
+        port = parts.port
+    except ValueError:
+        # Non-numeric or out-of-range port ("https://site.ru:abc/") - an
+        # unusable target, not a crash.
+        return None
     if port is None or port == _DEFAULT_PORTS[scheme]:
         netloc = host
     else:
