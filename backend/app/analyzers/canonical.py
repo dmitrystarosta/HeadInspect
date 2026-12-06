@@ -97,6 +97,15 @@ def _page_noindex(parser: MetadataParser, headers) -> bool:
     return _x_robots_noindex(headers)
 
 
+def _safe_join(base: str, raw: str) -> str | None:
+    """urljoin that never raises: a malformed reference (e.g. "http://[bad/",
+    an unterminated IPv6 literal) is an invalid canonical, not a crash."""
+    try:
+        return urljoin(base, raw)
+    except ValueError:
+        return None
+
+
 def _is_relative(href: str) -> bool:
     # Absolute means it carries its own scheme (https:, http:). Everything
     # else - "/path", "path", "//host/path" - needs a base to resolve.
@@ -148,8 +157,8 @@ def analyze_canonical(
     base_url = final_url
     base_available = False
     if parser.base_href:
-        resolved_base = urljoin(final_url, parser.base_href)
-        if canonical_equiv_key(resolved_base) is not None:
+        resolved_base = _safe_join(final_url, parser.base_href)
+        if resolved_base is not None and canonical_equiv_key(resolved_base) is not None:
             base_url = resolved_base
             base_available = True
 
@@ -165,10 +174,10 @@ def analyze_canonical(
             signals.append((source, raw, None, False))
             return
         rel = _is_relative(raw)
-        resolved = urljoin(base_url if base_available else final_url, raw)
+        resolved = _safe_join(base_url if base_available else final_url, raw)
         if rel and base_available:
             base_used = True
-        if canonical_equiv_key(resolved) is None:
+        if resolved is None or canonical_equiv_key(resolved) is None:
             any_invalid = True
             signals.append((source, raw, None, rel))
             return
