@@ -1,0 +1,30 @@
+# Reference only: full 'pip freeze' of the production image (backend-api 233fa0833db6,
+# commit 4ccf2be, 2026-12-06). The Dockerfile installs requirements.txt (direct pins);
+# transitive versions may drift on rebuild - compare against this file if in doubt.
+# To reproduce exactly: pip install -r requirements.lock
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+certifi==2026.11.20
+click==8.5.1
+et_xmlfile==2.0.0
+fastapi==0.165.2
+h11==0.16.0
+httpcore==1.0.9
+httptools==0.9.0
+httpx==0.29.0
+idna==3.21
+openpyxl==3.1.5
+opentelemetry-api==1.46.1
+pillow==11.3.0
+pydantic==2.14.4
+pydantic_core==2.50.5
+python-dotenv==1.2.4
+PyYAML==6.0.4
+starlette==1.10.0
+typing-inspection==0.4.5
+typing_extensions==4.16.0
+uvicorn==0.55.0
+uvloop==0.23.0
+watchfiles==1.3.0
+websockets==17.4

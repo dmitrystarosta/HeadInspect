@@ -1,6 +1,10 @@
-fastapi>=0.115,<1.0
-uvicorn[standard]>=0.30,<1.0
-httpx>=0.27,<1.0
-pydantic>=2.8,<3.0
-Pillow>=11.0,<12.0
-openpyxl>=3.1,<4.0
+# Direct dependencies, pinned to the exact versions running in production
+# (pip freeze of the deployed image, 2026-12-06). Update deliberately: bump a
+# pin, run the full test suite (Linux), then deploy. Full resolved set of the
+# production image, for reference: requirements.lock.
+fastapi==0.165.2
+uvicorn[standard]==0.55.0
+httpx==0.29.0
+pydantic==2.14.4
+Pillow==11.3.0
+openpyxl==3.1.5
