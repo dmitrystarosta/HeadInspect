@@ -752,6 +752,12 @@ img { max-width: 100%; }
 .issue-box strong { display: block; margin-bottom: 4px; }
 .status-error .issue-box strong { color: var(--error); }
 
+/* Notices prepended at the top of a results card (anti-bot, single page /
+   no sitemap, partial completion, sitemap notice): the card padding already
+   gives the space above, so no top margin; the same gap below each one -
+   between stacked notices and before the "РЕЗУЛЬТАТ" header. */
+.results-card > .issue-box { margin: 0 0 16px; }
+
 .detail-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 18px; }
 .detail-actions a { color: var(--accent); font-weight: 800; font-size: 13px; }
 
