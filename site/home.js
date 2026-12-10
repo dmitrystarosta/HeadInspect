@@ -179,9 +179,14 @@ function renderAuditModule(moduleName, pages, status, jobId) {
 
   if (bodyText) {
     const unavailableText = failedChecks ? ` Не удалось проверить: ${failedChecks}. Эти страницы не считаются ошибками сайта.` : "";
+    // Task 11: pages the audit never reached are not "no problems" - say so.
+    const notReached = Number(status?.not_checked_count) || 0;
+    const notReachedText = notReached
+      ? ` Не проверено (не дошла очередь): ${notReached} — итоги только по проверенным страницам.`
+      : "";
     const errorsSummary = errors ? `ошибок: ${errors}` : "ошибок нет";
     const warningsSummary = warnings ? `предупреждений: ${warnings}` : "предупреждений нет";
-    bodyText.textContent = `${checkedText} Найдено — ${errorsSummary}, ${warningsSummary}.${unavailableText}`;
+    bodyText.textContent = `${checkedText} Найдено — ${errorsSummary}, ${warningsSummary}.${unavailableText}${notReachedText}`;
   }
 
   if (link && status.normalized_url) {
@@ -246,9 +251,10 @@ function renderHomeResult(status, results, jobId) {
     // job with zero failures must not be left showing a previous job's
     // "не удалось проверить: N" text just because this run had nothing to
     // add there.
-    resultSummary.innerHTML = failedChecks
-      ? `<strong id="home-result-total">${checkedOk}</strong> страниц проверено · не удалось проверить: ${failedChecks}`
-      : `<strong id="home-result-total">${checkedOk}</strong> страниц проверено`;
+    const notReached = Number(status?.not_checked_count) || 0;
+    resultSummary.innerHTML = `<strong id="home-result-total">${checkedOk}</strong> страниц проверено`
+      + (failedChecks ? ` · не удалось проверить: ${failedChecks}` : "")
+      + (notReached ? ` · не проверено (не дошла очередь): ${notReached}` : "");
   } else {
     const totalEl = $("#home-result-total");
     if (totalEl) totalEl.textContent = checkedOk;

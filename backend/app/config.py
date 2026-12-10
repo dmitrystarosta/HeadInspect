@@ -47,6 +47,30 @@ CRAWL_BASE_SECONDS = 30.0
 CRAWL_PER_PAGE_SECONDS = 1.1
 CRAWL_MAX_SECONDS = 600.0
 #
+#   * The deadline above is SOFT (task 11). Image-heavy sites spend most of a
+#     page's time on HEAD checks (measured on a WordPress gallery site: ~22 s
+#     per page, ~5.7 s of wall-clock per page at PAGE_CONCURRENCY=4, 18 pages
+#     in ~102 s against a 49.8 s soft deadline). When the soft deadline is
+#     reached the crawl continues ONLY while it is making progress - at least
+#     one page completed within the last CRAWL_EXTEND_PROGRESS_WINDOW - and
+#     never past the HARD deadline:
+#         hard = min(CRAWL_MAX_SECONDS,
+#                    CRAWL_BASE_SECONDS + CRAWL_HARD_PER_PAGE_SECONDS * n)
+#     6 s/page covers the measured heavy site with ~35% margin (18 pages ->
+#     138 s). Every existing bound stays: CRAWL_MAX_SECONDS, the stall
+#     watchdog, PAGE_TIMEOUT, and the global fetch cap. A site that answers
+#     but crawls slower than one page per window still stops at the soft
+#     deadline. Large audits are unaffected (500 pages: soft 580 s, both
+#     capped at 600 s).
+CRAWL_HARD_PER_PAGE_SECONDS = 6.0
+CRAWL_EXTEND_PROGRESS_WINDOW = 30.0
+#
+#   * After a crawl that checked every page, image HEADs that are already
+#     scheduled get up to this long to finish, so their results can be filled
+#     into pages whose own image budget ran out (no new URLs are requested).
+#     Not applied when the crawl was stopped by a deadline or stall.
+IMAGES_SETTLE_SECONDS = 15.0
+#
 #   * A progress watchdog stops the crawl if NOT ONE page completes for this
 #     long, even before the deadline. It must exceed PAGE_TIMEOUT so a run of
 #     legitimately slow-but-alive pages (each up to PAGE_TIMEOUT) never trips

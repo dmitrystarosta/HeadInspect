@@ -196,6 +196,10 @@ class PageResult(BaseModel):
     # Internal per-page anti-bot stub signals (app.antibot.inspect_page);
     # private, never serialized into the API response.
     _antibot: dict | None = PrivateAttr(default=None)
+    # Internal timings for the per-audit diagnostics log (task 11); private,
+    # never serialized. None for pages that timed out or failed early.
+    _seconds: float | None = PrivateAttr(default=None)
+    _images_seconds: float | None = PrivateAttr(default=None)
 
     url: str
     requested_url: str | None = None
@@ -289,6 +293,11 @@ class AuditJobStatus(BaseModel):
     # several URLs). Never set for 401/403/429 (that is access_blocked).
     antibot_stub_suspected: bool = False
     antibot_stub_signal: str | None = None
+    # Task 11: discovered pages the crawl never got to (stopped by the time
+    # limit, a stall or a mid-audit block). Listed so a partial audit is never
+    # read as "no problems found" on pages that were simply not checked.
+    not_checked_count: int = 0
+    not_checked_urls: list[str] = Field(default_factory=list)
 
 
 class AuditResultsResponse(BaseModel):

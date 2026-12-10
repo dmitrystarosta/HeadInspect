@@ -4,6 +4,7 @@ import asyncio
 import logging
 from collections import deque
 from collections.abc import Awaitable, Callable
+from time import monotonic
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException
@@ -99,8 +100,11 @@ async def analyze_page(
         # only the real fetch-and-analyze work below means "не ответила за
         # 30 с" now means exactly that: this page's own check ran for 30
         # seconds after it started and did not finish.
+        started = monotonic()
         try:
-            return await asyncio.wait_for(_fetch_and_analyze(url, image_ctx), timeout=PAGE_TIMEOUT)
+            page = await asyncio.wait_for(_fetch_and_analyze(url, image_ctx), timeout=PAGE_TIMEOUT)
+            page._seconds = monotonic() - started
+            return page
         except asyncio.TimeoutError:
             logger.warning("Page audit timed out after %.0fs: %s", PAGE_TIMEOUT, url)
             return PageResult(
@@ -215,6 +219,7 @@ async def _fetch_and_analyze(url: str, image_ctx: ImageAuditContext | None = Non
     canonical_data = _run_analyzer(
         "Canonical", CanonicalData, analyze_canonical, parser, result.headers, url, result.url, page_url=url
     )
+    images_started = monotonic()
     try:
         images_data = await analyze_images(parser, result.url, image_ctx)
     except Exception:
@@ -236,6 +241,7 @@ async def _fetch_and_analyze(url: str, image_ctx: ImageAuditContext | None = Non
         warnings=warnings,
     )
     page._antibot = stub_signals
+    page._images_seconds = monotonic() - images_started
     return page
 
 

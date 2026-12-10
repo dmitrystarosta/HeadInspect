@@ -15,6 +15,9 @@ GET /api/audits/{job_id}/report.xlsx):
                    matching the Sitemap module's own semantics);
   * «Проблемы»   - a flat list of every error and warning across all
                    modules, one row each: URL, module, kind, message.
+  * «Не проверено» - only when the crawl stopped early: every discovered URL
+                   the audit never got to, so a partial audit is never read
+                   as "no problems" on pages that simply were not checked.
 
 This module is read-only over the job: it never fetches anything, never
 touches the network, and builds purely from results already collected by the
@@ -367,6 +370,11 @@ def _issue_rows(job: Job, content_pages: list[PageResult], results: list[PageRes
             rows.append([_or_dash(requested), "Доступность", "Ошибка",
                          f"HTTP {page.status_code}"])
 
+    # Discovered pages the crawl never reached (time limit / stall / block).
+    reason = _not_checked_reason(job)
+    for url in job.not_checked_urls:
+        rows.append([_or_dash(url), "Доступность", "Не проверено", reason])
+
     # Site-level sitemap discovery problems (declared-but-unfetched sitemaps,
     # parse failures, etc.) collected during discovery - not tied to one page.
     site = job.normalized_url or job.requested_url
@@ -377,6 +385,28 @@ def _issue_rows(job: Job, content_pages: list[PageResult], results: list[PageRes
 
 
 # --- module totals for the summary sheet -------------------------------------
+
+def _not_checked_reason(job: Job) -> str:
+    if job.blocked_mid_audit:
+        return "Не дошла очередь: сайт начал ограничивать запросы HeadInspect, проверка остановлена"
+    if job.crawl_stop == "stall":
+        return "Не дошла очередь: сайт перестал отвечать, проверка остановлена"
+    return "Не дошла очередь: проверка остановлена по лимиту времени HeadInspect"
+
+
+def _page_categories(job: Job, results: list[PageResult]) -> dict[str, int]:
+    """The four page outcomes the summary keeps apart (task 11)."""
+    ok = technical = blocked = 0
+    for page in results:
+        if page.check_failed and page.check_reason == "access_blocked":
+            blocked += 1
+        elif page.check_failed or (page.status_code is not None and page.status_code >= 400):
+            technical += 1
+        else:
+            ok += 1
+    return {"ok": ok, "technical": technical, "blocked": blocked,
+            "not_reached": len(job.not_checked_urls)}
+
 
 def _count(errors_warnings: list[PageResult], get) -> tuple[int, int]:
     errors = warnings = 0
@@ -391,7 +421,11 @@ def _count(errors_warnings: list[PageResult], get) -> tuple[int, int]:
 
 def _sheet_summary(ws: Worksheet, job: Job, content_pages: list[PageResult],
                    results: list[PageResult], issue_count: int) -> None:
-    failed = sum(1 for p in results if p.check_failed)
+    cats = _page_categories(job, results)
+    analysed = sum(1 for p in content_pages if not p.check_failed)
+    coverage = f" (по {analysed} проверенным страницам из {job.discovered_urls} найденных)"
+    image_items = [it for p in content_pages if not p.check_failed for it in p.images.items if it.src]
+    images_checked = sum(1 for it in image_items if it.checked)
 
     og = _count(content_pages, lambda p: (p.errors, p.warnings))
     meta = _count(content_pages, lambda p: (p.meta.errors, p.meta.warnings))
@@ -405,13 +439,19 @@ def _sheet_summary(ws: Worksheet, job: Job, content_pages: list[PageResult],
         ["Статус", _STATUS_LABELS.get(job.status, job.status)],
         ["Страниц найдено", str(job.discovered_urls)],
         ["Страниц проверено", str(job.checked_urls)],
-        ["Не удалось проверить", str(failed)],
         ["", ""],
-        ["Open Graph", f"ошибок: {og[0]}, предупреждений: {og[1]}"],
-        ["Meta", f"ошибок: {meta[0]}, предупреждений: {meta[1]}"],
-        ["Canonical", f"ошибок: {canonical[0]}, предупреждений: {canonical[1]}"],
-        ["Schema", f"ошибок: {schema[0]}, предупреждений: {schema[1]}"],
-        ["Images", f"ошибок: {images[0]}, предупреждений: {images[1]}"],
+        ["Проверено успешно", str(cats["ok"])],
+        ["С техническими ошибками", str(cats["technical"])],
+        ["Не удалось проверить (доступ ограничен)", str(cats["blocked"])],
+        ["Не проверено (не дошла очередь)", str(cats["not_reached"])
+            + (" — список на листе «Не проверено»" if cats["not_reached"] else "")],
+        ["", ""],
+        ["Open Graph", f"ошибок: {og[0]}, предупреждений: {og[1]}{coverage}"],
+        ["Meta", f"ошибок: {meta[0]}, предупреждений: {meta[1]}{coverage}"],
+        ["Canonical", f"ошибок: {canonical[0]}, предупреждений: {canonical[1]}{coverage}"],
+        ["Schema", f"ошибок: {schema[0]}, предупреждений: {schema[1]}{coverage}"],
+        ["Images", f"ошибок: {images[0]}, предупреждений: {images[1]}{coverage}; "
+                   f"доступность изображений проверена: {images_checked} из {len(image_items)}"],
         ["Всего строк в «Проблемы»", str(issue_count)],
     ]
     if job.partial_reason:
@@ -447,6 +487,10 @@ def build_report_workbook(job: Job) -> bytes:
     _sheet_schema(wb.create_sheet("Schema"), content_pages)
     _sheet_images(wb.create_sheet("Images"), content_pages)
     _sheet_sitemap(wb.create_sheet("Sitemap"), results)
+    if job.not_checked_urls:
+        reason = _not_checked_reason(job)
+        _write_rows(wb.create_sheet("Не проверено"), ["URL", "Причина"],
+                    [[url, reason] for url in job.not_checked_urls], [70, 70])
 
     problems_ws = wb.create_sheet("Проблемы")
     _write_rows(problems_ws, ["URL", "Модуль", "Тип", "Сообщение"], issue_rows,
