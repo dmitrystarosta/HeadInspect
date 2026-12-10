@@ -12,17 +12,20 @@ import uuid
 from fastapi import HTTPException
 
 from . import stats
-from .analyzers.images import ImageAuditContext
+from .analyzers.images import ImageAuditContext, backfill_from_cache
 from .antibot import detect_stub
 from .audit import ACCESS_BLOCKED_STATUS_CODES, discover_audit_urls, run_pages
 from .canonical_resolve import resolve_canonicals
 from .config import (
     CRAWL_BASE_SECONDS,
+    CRAWL_EXTEND_PROGRESS_WINDOW,
+    CRAWL_HARD_PER_PAGE_SECONDS,
     CRAWL_MAX_SECONDS,
     CRAWL_PER_PAGE_SECONDS,
     CRAWL_STALL_TIMEOUT,
     DISCOVERY_TIMEOUT,
     DOMAIN_COOLDOWN_SECONDS,
+    IMAGES_SETTLE_SECONDS,
     JOB_TTL_SECONDS,
     MAX_AUDIT_URLS,
     MAX_CONCURRENT_AUDITS,
@@ -61,6 +64,15 @@ def crawl_deadline_seconds(num_pages: int) -> float:
     small pathological site is given only a correspondingly small budget.
     """
     return min(CRAWL_MAX_SECONDS, CRAWL_BASE_SECONDS + CRAWL_PER_PAGE_SECONDS * num_pages)
+
+
+def crawl_hard_deadline_seconds(num_pages: int) -> float:
+    """Upper bound for a crawl that is still making progress after its soft
+    deadline (crawl_deadline_seconds) - see CRAWL_HARD_PER_PAGE_SECONDS."""
+    return max(
+        crawl_deadline_seconds(num_pages),
+        min(CRAWL_MAX_SECONDS, CRAWL_BASE_SECONDS + CRAWL_HARD_PER_PAGE_SECONDS * num_pages),
+    )
 
 
 def _format_wait(seconds: int) -> str:
@@ -154,6 +166,11 @@ class Job:
     sitemap_not_found: bool = False    # F7: no sitemap anywhere -> start page only
     antibot_stub_suspected: bool = False  # F1: results describe a challenge page
     antibot_stub_signal: str | None = None
+    # Task 11: discovered pages the crawl never reached (time limit / stall /
+    # mid-audit block), and whether the soft crawl deadline was extended.
+    not_checked_urls: list[str] = field(default_factory=list)
+    crawl_extended: bool = False
+    crawl_stop: str | None = None      # "completed" | "deadline" | "stall"
     created_at: datetime = field(default_factory=utcnow)
     started_at: datetime | None = None
     completed_at: datetime | None = None
@@ -419,6 +436,7 @@ class JobManager:
         stop_event: asyncio.Event,
         deadline_seconds: float,
         image_ctx: ImageAuditContext | None = None,
+        hard_deadline_seconds: float | None = None,
     ) -> str:
         """Run the page crawl under two independent bounds and return why it
         ended: "completed" (every page attempted), "deadline" (the work-scaled
@@ -434,6 +452,11 @@ class JobManager:
         the cancelled task so no worker/httpx task is left pending afterwards.
         Results already delivered to on_result stay in the job untouched, so the
         partial result is honest.
+
+        `deadline_seconds` is soft when `hard_deadline_seconds` is given: past
+        it, the crawl goes on only while a page completed within the last
+        CRAWL_EXTEND_PROGRESS_WINDOW, and never past the hard deadline. Without
+        a hard deadline the soft one is final (the original behaviour).
         """
         last_progress = monotonic()
 
@@ -462,17 +485,35 @@ class JobManager:
         crawl = asyncio.ensure_future(
             run_pages(urls, on_result, stop_event=stop_event, image_ctx=image_ctx)
         )
-        deadline_at = monotonic() + deadline_seconds
+        started_at = monotonic()
+        deadline_at = started_at + deadline_seconds
+        hard_at = started_at + max(deadline_seconds, hard_deadline_seconds or 0.0)
         outcome = "completed"
         try:
             while not crawl.done():
-                time_to_deadline = deadline_at - monotonic()
+                now = monotonic()
+                time_to_deadline = deadline_at - now
                 if time_to_deadline <= 0:
-                    outcome = "deadline"
-                    break
+                    # Soft deadline passed: extend only while progressing.
+                    progressing = now - last_progress < CRAWL_EXTEND_PROGRESS_WINDOW
+                    if now >= hard_at or not progressing:
+                        outcome = "deadline"
+                        break
+                    if not job.crawl_extended:
+                        job.crawl_extended = True
+                        logger.info(
+                            "Audit %s soft crawl deadline %.0fs reached with progress, "
+                            "extending up to %.0fs, ip=%s",
+                            job.job_id, deadline_seconds, hard_at - started_at, job.client_ip,
+                        )
+                    # Re-check soon: stop as soon as progress dries up.
+                    time_to_deadline = min(
+                        hard_at - now,
+                        last_progress + CRAWL_EXTEND_PROGRESS_WINDOW - now,
+                    )
                 # Wake at least every CRAWL_STALL_TIMEOUT to evaluate progress,
                 # but never sleep past the deadline.
-                slice_timeout = min(time_to_deadline, CRAWL_STALL_TIMEOUT)
+                slice_timeout = max(0.05, min(time_to_deadline, CRAWL_STALL_TIMEOUT))
                 done, _pending = await asyncio.wait({crawl}, timeout=slice_timeout)
                 if crawl in done:
                     # Propagate any unexpected exception from the crawl (a real
@@ -595,8 +636,32 @@ class JobManager:
                 # any in-flight workers on stop (see _supervised_crawl). ----
                 stop_event = asyncio.Event()
                 crawl_deadline = crawl_deadline_seconds(len(urls))
+                hard_deadline = crawl_hard_deadline_seconds(len(urls))
                 image_ctx = ImageAuditContext()
-                outcome = await self._supervised_crawl(job, urls, stop_event, crawl_deadline, image_ctx)
+                crawl_started = monotonic()
+                try:
+                    outcome = await self._supervised_crawl(
+                        job, urls, stop_event, crawl_deadline, image_ctx, hard_deadline
+                    )
+                    crawl_seconds = monotonic() - crawl_started
+                    # Fill in image results that arrived after their page's
+                    # own budget (in memory; settle only waits for HEADs that
+                    # are already scheduled, and only after a full crawl).
+                    if outcome == "completed" and not job.blocked_mid_audit:
+                        await image_ctx.settle(
+                            min(IMAGES_SETTLE_SECONDS, max(0.0, hard_deadline - crawl_seconds))
+                        )
+                    filled = backfill_from_cache(job.results, image_ctx)
+                finally:
+                    image_ctx.cancel_pending()
+                attempted = {r.requested_url for r in job.results} | {r.url for r in job.results}
+                not_checked = [u for u in urls if u not in attempted]
+                async with job.lock:
+                    job.not_checked_urls = not_checked
+                    job.crawl_stop = outcome
+                self._log_crawl_metrics(
+                    job, outcome, crawl_deadline, hard_deadline, crawl_seconds, image_ctx, filled
+                )
 
                 # Cross-page passes over whatever we collected. Both cover the
                 # full-completion and the stopped-early (deadline/stall/blocked)
@@ -664,9 +729,11 @@ class JobManager:
                                 )
                             else:  # deadline
                                 job.partial_reason = (
-                                    f"Проверка достигла лимита времени ({int(crawl_deadline)} секунд) и была "
-                                    "остановлена до завершения. Показаны результаты "
-                                    f"{job.checked_urls} страниц из {job.discovered_urls} найденных."
+                                    f"Проверка достигла лимита времени HeadInspect ({int(crawl_seconds)} секунд) "
+                                    "и была остановлена до завершения. Показаны результаты "
+                                    f"{job.checked_urls} страниц из {job.discovered_urls} найденных; "
+                                    f"{len(job.not_checked_urls)} страниц не проверено — это ограничение "
+                                    "сервиса, а не признак отсутствия проблем на этих страницах."
                                 )
                         else:
                             job.status = "failed"
@@ -677,7 +744,7 @@ class JobManager:
                                 )
                             else:  # deadline
                                 job.error = (
-                                    f"Проверка достигла лимита времени ({int(crawl_deadline)} секунд), "
+                                    f"Проверка достигла лимита времени ({int(crawl_seconds)} секунд), "
                                     "ни одной страницы проверить не удалось. Попробуйте ещё раз позже."
                                 )
                     job.completed_at = utcnow()
@@ -712,6 +779,32 @@ class JobManager:
                 await self._release_cooldown_if_failed(job)
                 # Final status for the daily report (no-op unless stats enabled).
                 await asyncio.to_thread(stats.record_status, job.job_id, job.status, job.started_at)
+
+    @staticmethod
+    def _log_crawl_metrics(job: Job, outcome: str, deadline: float, hard_deadline: float,
+                           crawl_seconds: float, image_ctx: ImageAuditContext, filled: int) -> None:
+        """One diagnostics line per crawled audit (task 11): the budget that
+        applied, why the crawl ended, page timings and the image HEAD
+        picture (network vs per-audit cache). No PII beyond the job id."""
+        try:
+            times = [r._seconds for r in job.results if r._seconds is not None]
+            img_times = [r._images_seconds for r in job.results if r._images_seconds is not None]
+            avg = lambda xs: sum(xs) / len(xs) if xs else 0.0
+            st = image_ctx.stats()
+            logger.info(
+                "Audit %s crawl metrics: stop=%s budget=%.0fs/%.0fs extended=%s used=%.1fs "
+                "pages=%s/%s not_reached=%s "
+                "page_s avg=%.1f max=%.1f images_s avg=%.1f max=%.1f | image lookups=%s "
+                "network=%s cache_hits=%s cap_refused=%s head_timeouts=%s head_s=%.1f "
+                "page_budget_unresolved=%s backfilled=%s",
+                job.job_id, outcome, deadline, hard_deadline, job.crawl_extended, crawl_seconds,
+                job.checked_urls, job.discovered_urls, len(job.not_checked_urls),
+                avg(times), max(times, default=0.0), avg(img_times), max(img_times, default=0.0),
+                st["lookups"], st["network"], st["cache_hits"], st["cap_refused"],
+                st["head_timeouts"], st["head_seconds"], st["page_budget_unresolved"], filled,
+            )
+        except Exception:
+            logger.exception("Audit %s crawl metrics logging failed", job.job_id)
 
     @staticmethod
     def _apply_meta_duplicate_warnings(results: list[PageResult]) -> None:
@@ -808,6 +901,8 @@ class JobManager:
             partial_reason=job.partial_reason,
             single_page=job.single_page,
             sitemap_not_found=job.sitemap_not_found,
+            not_checked_count=len(job.not_checked_urls),
+            not_checked_urls=list(job.not_checked_urls),
             antibot_stub_suspected=job.antibot_stub_suspected,
             antibot_stub_signal=job.antibot_stub_signal,
         )

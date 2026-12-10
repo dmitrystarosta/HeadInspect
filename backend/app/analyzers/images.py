@@ -37,6 +37,9 @@ from ..security import normalize_public_url, resolve_relative_url
 
 logger = logging.getLogger("uvicorn.error")
 
+# Note on an image whose HEAD did not finish within its page's budget.
+PAGE_BUDGET_NOTE = "не проверено: лимит времени страницы"
+
 # A HEAD never carries a body, so the global size cap is irrelevant here; pass
 # a value large enough that safe_fetch's Content-Length guard never trips on a
 # (legitimately large) image we are only measuring, not downloading.
@@ -215,12 +218,64 @@ class ImageAuditContext:
         self._lock = asyncio.Lock()
         self._semaphore = asyncio.Semaphore(IMAGES_HEAD_CONCURRENCY)
         self._unique_count = 0
+        # Diagnostics (task 11, logged once per audit): how many availability
+        # lookups were made, how many went to the network vs were answered
+        # from this audit's cache, how many were refused by the per-audit cap,
+        # and how the network HEADs went.
+        self.lookups = 0
+        self.cache_hits = 0
+        self.cap_refused = 0
+        self.head_timeouts = 0
+        self.head_seconds = 0.0
+        self.page_budget_unresolved = 0
+
+    @property
+    def network_requests(self) -> int:
+        """Unique URLs actually sent to the network (one HEAD each)."""
+        return self._unique_count
+
+    def stats(self) -> dict:
+        return {
+            "lookups": self.lookups,
+            "network": self._unique_count,
+            "cache_hits": self.cache_hits,
+            "cap_refused": self.cap_refused,
+            "head_timeouts": self.head_timeouts,
+            "head_seconds": round(self.head_seconds, 1),
+            "page_budget_unresolved": self.page_budget_unresolved,
+        }
+
+    async def settle(self, timeout: float) -> None:
+        """Give HEADs that are already scheduled up to `timeout` seconds to
+        finish (no new URLs are added). Used after a fully completed crawl so
+        results that arrived after a page's own budget can be backfilled."""
+        pending = [t for t in self._cache.values() if not t.done()]
+        if pending and timeout > 0:
+            await asyncio.wait(pending, timeout=timeout)
+
+    def cancel_pending(self) -> None:
+        """Stop HEADs still queued or in flight once the audit is over, so
+        nothing keeps hitting the site after the result is final."""
+        for task in self._cache.values():
+            if not task.done():
+                task.cancel()
+
+    def finished_result(self, url: str | None) -> dict | None:
+        """The HEAD result for `url` if it has already finished, else None."""
+        task = self._cache.get(url) if url else None
+        if task is None or not task.done() or task.cancelled() or task.exception() is not None:
+            return None
+        return task.result()
 
     async def availability(self, url: str) -> dict:
         async with self._lock:
+            self.lookups += 1
             task = self._cache.get(url)
-            if task is None:
+            if task is not None:
+                self.cache_hits += 1
+            else:
                 if self._unique_count >= IMAGES_MAX_UNIQUE_FETCH_PER_AUDIT:
+                    self.cap_refused += 1
                     return {"checked": False,
                             "note": "не проверено: превышен лимит проверок изображений за аудит"}
                 self._unique_count += 1
@@ -233,20 +288,28 @@ class ImageAuditContext:
 
     async def _head(self, url: str) -> dict:
         async with self._semaphore:
+            started = monotonic()
             try:
-                result = await asyncio.wait_for(
-                    safe_fetch(url, max_bytes=_HEAD_MAX_BYTES, method="HEAD",
-                               request_headers=_IMAGE_HEAD_HEADERS),
-                    timeout=IMAGES_HEAD_TIMEOUT,
-                )
-            except asyncio.TimeoutError:
-                return {"checked": True, "note": "не удалось определить: HEAD не ответил вовремя"}
-            except HTTPException as exc:
-                # Connection refused / DNS / blocked by SSRF validation / other
-                # transport error: ambiguous for availability, not a definite
-                # broken image - report as inconclusive, never download a body.
-                return {"checked": True, "note": f"не удалось определить: {exc.detail}"}
-            return _classify_head(result)
+                return await self._head_request(url)
+            finally:
+                self.head_seconds += monotonic() - started
+
+    async def _head_request(self, url: str) -> dict:
+        try:
+            result = await asyncio.wait_for(
+                safe_fetch(url, max_bytes=_HEAD_MAX_BYTES, method="HEAD",
+                           request_headers=_IMAGE_HEAD_HEADERS),
+                timeout=IMAGES_HEAD_TIMEOUT,
+            )
+        except asyncio.TimeoutError:
+            self.head_timeouts += 1
+            return {"checked": True, "note": "не удалось определить: HEAD не ответил вовремя"}
+        except HTTPException as exc:
+            # Connection refused / DNS / blocked by SSRF validation / other
+            # transport error: ambiguous for availability, not a definite
+            # broken image - report as inconclusive, never download a body.
+            return {"checked": True, "note": f"не удалось определить: {exc.detail}"}
+        return _classify_head(result)
 
 
 def _classify_head(result) -> dict:
@@ -318,7 +381,8 @@ async def _check_availability(items: list[ImageItem], ctx: ImageAuditContext) ->
     except asyncio.TimeoutError:
         for item in items:
             if not item.checked and item.availability_note is None:
-                item.availability_note = "не проверено: лимит времени страницы"
+                item.availability_note = PAGE_BUDGET_NOTE
+                ctx.page_budget_unresolved += 1
 
 
 async def analyze_images(parser, page_url: str, ctx: ImageAuditContext | None) -> ImagesData:
@@ -449,10 +513,17 @@ async def analyze_images(parser, page_url: str, ctx: ImageAuditContext | None) -
     if ctx is not None and checkable:
         await _check_availability(checkable, ctx)
 
+    data.items = order
+    _summarize(data)
+    return data
+
+
+def _summarize(data: ImagesData) -> None:
+    """(Re)compute a page's Images aggregates from its items."""
     errors: list[str] = []
     warnings: list[str] = []
     checked = 0
-    for it in order:
+    for it in data.items:
         if it.checked:
             checked += 1
         label = it.src or it.raw_src or "изображение"
@@ -460,9 +531,33 @@ async def analyze_images(parser, page_url: str, ctx: ImageAuditContext | None) -
             errors.append(f"{label}: {e}")
         for w in it.warnings:
             warnings.append(f"{label}: {w}")
-
-    data.items = order
     data.checked_count = checked
     data.errors = errors
     data.warnings = warnings
-    return data
+
+
+def backfill_from_cache(results, ctx: ImageAuditContext) -> int:
+    """After the crawl: an image left "не проверено: лимит времени страницы"
+    on one page may have been HEAD-checked meanwhile (the shared request kept
+    running, or another page waited for it). Apply those already-available
+    results - in memory only, no network - and recompute the page's Images
+    aggregates. Returns how many image entries were filled in."""
+    filled = 0
+    for page in results:
+        images = getattr(page, "images", None)
+        if images is None or not images.items:
+            continue
+        changed = False
+        for item in images.items:
+            if item.checked or item.availability_note != PAGE_BUDGET_NOTE:
+                continue
+            info = ctx.finished_result(item.src)
+            if info is None:
+                continue
+            item.availability_note = None
+            _apply_availability(item, info)
+            filled += 1
+            changed = True
+        if changed:
+            _summarize(images)
+    return filled

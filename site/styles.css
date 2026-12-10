@@ -1589,3 +1589,8 @@ button.audit-module-head { cursor:pointer; }.module-status { width:9px; height:9
   .issue-box.alert strong { color: #fdba74; }
   .issue-box.alert code { background: rgba(0,0,0,.25); }
 }
+
+/* Task 11: list of pages a stopped audit never reached. */
+.hi-not-checked { margin-top: 8px; }
+.hi-not-checked summary { cursor: pointer; font-weight: 700; }
+.hi-not-checked ul { margin: 6px 0 0; padding-left: 18px; max-height: 240px; overflow: auto; word-break: break-all; }

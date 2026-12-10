@@ -464,6 +464,16 @@
     renderAntibotNotice(resultsCard, status);
   }
 
+  // Task 11: the discovered pages a stopped audit never reached, listed so
+  // the user sees exactly what is missing (collapsed: can be hundreds).
+  function notCheckedListHtml(status) {
+    const urls = Array.isArray(status?.not_checked_urls) ? status.not_checked_urls : [];
+    if (!urls.length) return "";
+    const items = urls.map(u => `<li>${escapeHtml(u)}</li>`).join("");
+    return `<details class="hi-not-checked"><summary>Не проверено (не дошла очередь): ${urls.length}</summary>`
+      + `<ul>${items}</ul></details>`;
+  }
+
   function renderPartialNotice(resultsCard, status) {
     // Scope notices (F6/F7) are rendered by every page that renders the
     // partial notice, so they appear on the home page and all module pages.
@@ -481,7 +491,8 @@
     if (status.status !== "completed_partial" || !status.partial_reason) return;
     const banner = document.createElement("div");
     banner.className = "issue-box unavailable hi-partial-banner";
-    banner.innerHTML = `<strong>Проверка завершена не полностью</strong><p>${escapeHtml(status.partial_reason)}</p>`;
+    banner.innerHTML = `<strong>Проверка завершена не полностью</strong><p>${escapeHtml(status.partial_reason)}</p>`
+      + notCheckedListHtml(status);
     resultsCard.prepend(banner);
   }
 
