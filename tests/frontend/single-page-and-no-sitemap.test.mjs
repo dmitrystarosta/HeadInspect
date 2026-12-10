@@ -109,3 +109,10 @@ test("home.js reflects the job's mode in the heading and the checkbox", () => {
   assert.match(homeJs, /singlePageBox\.checked = singlePage/);
   assert.match(homeJs, /Проверка страницы завершена/);
 });
+
+// ---- notice spacing: same gaps around every notice at the top of a card ----
+
+test("notices prepended to a results card get no top margin and a uniform bottom gap", () => {
+  const css = fs.readFileSync(path.join(SITE_DIR, "styles.css"), "utf8");
+  assert.match(css, /\.results-card > \.issue-box \{ margin: 0 0 16px; \}/);
+});
